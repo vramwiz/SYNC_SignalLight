@@ -179,13 +179,14 @@ procedure CheckRegistration;
 const
   KINDS: array[0..3] of string = (
     '車両用横型', '車両用縦型', '歩行者信号1', '歩行者信号2');
-  DURATIONS: array[0..3] of string = (
-    '赤点灯時間 (秒)', '青点灯時間 (秒)', '黄点灯時間 (秒)', '青点滅時間 (秒)');
+  START_PHASES: array[0..2] of string = ('赤', '青', '黄色');
+  DURATIONS: array[0..2] of string = (
+    '赤点灯時間', '青点灯時間', '黄点灯時間');
+  DEFAULT_DURATIONS: array[0..2] of Integer = (3, 3, 1);
 var
   GroupIndex, I: Integer;
   Item: PItemHeader;
   Option: PSelectItem;
-  Name: string;
 begin
   Check(Plugin <> nil, 'Missing filter table');
   Check(Plugin^.Flag = FILTER_FLAG_VIDEO or FILTER_FLAG_INPUT or FILTER_FLAG_USERDATA,
@@ -219,16 +220,29 @@ begin
     Inc(Option);
   end;
   Check(Option^.Name = nil, 'Signal kind list not terminated');
-  Check(Choice('初期信号状態')^.Value = 0, 'Incorrect initial phase');
+  Check(Choice('初期信号状態')^.Value = 1, 'Incorrect initial phase');
+  Option := PSelectItem(Choice('初期信号状態')^.List);
+  for I := Low(START_PHASES) to High(START_PHASES) do
+  begin
+    Check((string(Option^.Name) = START_PHASES[I]) and (Option^.Value = I),
+      'Incorrect initial phase option ' + START_PHASES[I]);
+    Inc(Option);
+  end;
+  Check(Option^.Name = nil, 'Initial phase list not terminated');
   Check(Track('専用拡大率 (%)')^.Value = 100, 'Incorrect default zoom');
   with Track('時間帯')^ do
     Check((Value = 12) and (S = 0) and (E = 24) and SameValue(Step, 0.01),
       'Incorrect time of day track');
-  for Name in DURATIONS do
-    with Track(Name)^ do
-      Check((Value = 3) and (S = 0) and SameValue(Step, 0.01), 'Incorrect duration ' + Name);
-  Check((Track('時間オフセット (秒)')^.Value = 0) and (Track('点滅周期 (秒)')^.Value = 1),
-    'Incorrect offset or blink period defaults');
+  for I := Low(DURATIONS) to High(DURATIONS) do
+    with Track(DURATIONS[I])^ do
+      Check((Value = DEFAULT_DURATIONS[I]) and (S = 0) and SameValue(Step, 0.01),
+        'Incorrect duration ' + DURATIONS[I]);
+  with Track('時間オフセット')^ do
+    Check((Value = 0) and (S = 0) and (E = 10) and SameValue(Step, 0.01), 'Incorrect offset track');
+  with Track('点滅速度')^ do
+    Check((Value = 0.5) and (S = 0) and SameValue(Step, 0.01), 'Incorrect blink speed track');
+  with Track('点滅回数')^ do
+    Check((Value = 3) and (S = 0) and (Step = 1), 'Incorrect blink count track');
   Check((Toggle('遮光フード')^.Value = 1) and (Toggle('支柱')^.Value = 1) and
     (Toggle('シーケンス繰り返し')^.Value = 1),
     'Incorrect checkbox defaults');
@@ -236,12 +250,25 @@ end;
 
 procedure CheckSequenceAndDrawing;
 var
+  DefaultInitial, DefaultYellow, DefaultRed: string;
   Red, Green, Yellow, Initial, BlinkOn, BlinkOff, Other, Night, Noon, Bare: string;
   StandardPedestrian, NightWaitGreen: string;
+  StandardBlinkOn, StandardBlinkOff: string;
   ColorItem: PFILTER_ITEM_COLOR;
   OriginalWidth, OriginalHeight: Integer;
   P: TPIXEL_RGBA;
 begin
+  DefaultInitial := Snapshot(0);
+  DefaultYellow := Snapshot(3);
+  DefaultRed := Snapshot(4);
+  Check((Snapshot(3.999) = DefaultYellow) and (Snapshot(7) = DefaultInitial),
+    'Incorrect default vehicle cycle boundaries');
+  Choice('初期信号状態')^.Value := 2;
+  Check((Snapshot(0) = DefaultYellow) and (Snapshot(1) = DefaultRed),
+    'Yellow option should start the vehicle signal with yellow');
+
+  Choice('初期信号状態')^.Value := 0;
+  Track('黄点灯時間')^.Value := 3;
   Red := Snapshot(0);
   P := Pixel(92, 0);
   Check((P.A = 255) and (P.R > P.G + 55) and (Pixel(-92, 0).G < 100),
@@ -251,40 +278,50 @@ begin
     'Horizontal pole must be on the left');
   SaveFrame('01-horizontal-bulb-noon');
   Green := Snapshot(3);
+  Check(DefaultInitial = Green, 'Default sequence did not start green');
   P := Pixel(-92, 0);
   Check((P.G > P.R + 45) and (Pixel(92, 0).R < 100), 'Horizontal green lamp misplaced');
   Yellow := Snapshot(6);
+  Check((DefaultYellow = Yellow) and (DefaultRed = Red), 'Default yellow must last from 3 to 4 seconds');
   P := Pixel(0, 0);
   Check((P.R > 200) and (P.G > 120) and (P.B < P.G - 55), 'Yellow lamp misplaced');
   Check((Snapshot(9) = Red) and (Snapshot(5.999) = Green) and
     (Snapshot(2.999) = Red) and (Snapshot(7) = Yellow), 'Vehicle boundaries or reverse seek');
-  Track('時間オフセット (秒)')^.Value := 2;
+  Track('時間オフセット')^.Value := 2;
   Check((Snapshot(0.999) = Red) and (Snapshot(1) = Green), 'Partial-phase offset');
-  Track('時間オフセット (秒)')^.Value := 8;
+  Track('時間オフセット')^.Value := 8;
   Check((Snapshot(0) = Yellow) and (Snapshot(1) = Red), 'Multi-phase offset');
-  Track('時間オフセット (秒)')^.Value := -1;
-  Check(Snapshot(0) = Yellow, 'Negative repeat offset');
-  Track('時間オフセット (秒)')^.Value := 0;
+  Track('時間オフセット')^.Value := -1;
+  Check((Snapshot(2.999) = Red) and (Snapshot(3) = Green), 'Offset below zero was not clamped');
+  Track('時間オフセット')^.Value := 12;
+  Check((Snapshot(1.999) = Red) and (Snapshot(2) = Green), 'Offset above 10 seconds was not clamped');
+
+  Track('赤点灯時間')^.Value := 2;
+  Track('時間オフセット')^.Value := 0.5;
+  Check((Snapshot(1.499) = Red) and (Snapshot(1.5) = Green), 'Changed duration or offset was not applied');
+  Track('赤点灯時間')^.Value := 3;
+  Track('時間オフセット')^.Value := 0;
+  Check((Snapshot(2.999) = Red) and (Snapshot(3) = Green), 'Restored three-second duration was not applied');
 
   Choice('初期信号状態')^.Value := 1;
   Toggle('シーケンス繰り返し')^.Value := 0;
   Check((Snapshot(0) = Green) and (Snapshot(3) = Yellow) and
     (Snapshot(6) = Red) and (Snapshot(9) = Green) and (Snapshot(100) = Green),
     'Nonrepeat cycle from green');
-  Track('青点灯時間 (秒)')^.Value := 0;
+  Track('青点灯時間')^.Value := 0;
   Check((Snapshot(0) = Yellow) and (Snapshot(3) = Red) and (Snapshot(6) = Green),
     'Zero durations or stopped initial state');
-  Track('赤点灯時間 (秒)')^.Value := 0;
-  Track('黄点灯時間 (秒)')^.Value := 0;
+  Track('赤点灯時間')^.Value := 0;
+  Track('黄点灯時間')^.Value := 0;
   Check(Snapshot(100) = Green, 'All zero durations should hold initial lamp');
-  Track('赤点灯時間 (秒)')^.Value := 0.1;
-  Track('青点灯時間 (秒)')^.Value := 0.2;
-  Track('黄点灯時間 (秒)')^.Value := 0.3;
+  Track('赤点灯時間')^.Value := 0.1;
+  Track('青点灯時間')^.Value := 0.2;
+  Track('黄点灯時間')^.Value := 0.3;
   Choice('初期信号状態')^.Value := 0;
   Check((Snapshot(0.1) = Green) and (Snapshot(0.3) = Yellow), 'Decimal boundary error');
-  Track('赤点灯時間 (秒)')^.Value := 3;
-  Track('青点灯時間 (秒)')^.Value := 3;
-  Track('黄点灯時間 (秒)')^.Value := 3;
+  Track('赤点灯時間')^.Value := 3;
+  Track('青点灯時間')^.Value := 3;
+  Track('黄点灯時間')^.Value := 3;
   Toggle('シーケンス繰り返し')^.Value := 1;
 
   Track('時間帯')^.Value := 0;
@@ -335,8 +372,17 @@ begin
   Check(Snapshot(1.5) = StandardPedestrian, 'Standard pedestrian signal rendered a countdown');
   Render(3.9);
   Check(Pixel(5, 22).G > 70, 'Standard pedestrian walking mark missing');
-  Render(6.5);
+  Render(5.999);
+  Check(Pixel(5, 22).G > 70, 'Steady green ended early');
+  Render(6);
+  Check(Pixel(5, 22).G < 70, 'First blink is joined to steady green');
+  StandardBlinkOn := Snapshot(6.5);
+  StandardBlinkOff := Snapshot(7);
   Check(Pixel(5, 22).G < 70, 'Standard pedestrian blinking state was lost');
+  Choice('初期信号状態')^.Value := 2;
+  Check((Snapshot(0) = StandardBlinkOn) and (Snapshot(0.5) = StandardBlinkOff),
+    'Yellow option should start the standard pedestrian signal with green blinking');
+  Choice('初期信号状態')^.Value := 0;
 
   Choice('種類')^.Value := 3;
   Initial := Snapshot(0);
@@ -349,6 +395,11 @@ begin
   Render(1.5);
   CheckWaitBars(False, 5);
   SaveFrame('08-pedestrian-led-mid-countdown');
+  Render(2.7);
+  CheckWaitBars(False, 1);
+  Render(2.8);
+  CheckWaitBars(False, 0);
+  Check(Pixel(0, -42).R > Pixel(0, 42).R + 30, 'Red ended before its countdown reached zero');
   Render(3);
   CheckWaitBars(False, 0);
   CheckWaitBars(True, 10);
@@ -357,24 +408,29 @@ begin
   CheckWaitBars(False, 0);
   CheckWaitBars(True, 7);
   SaveFrame('06-pedestrian-led-walk');
-  BlinkOn := Snapshot(6);
-  CheckWaitBars(True, 10);
-  BlinkOff := Snapshot(6.5);
-  CheckWaitBars(False, 0);
-  CheckWaitBars(True, 9);
+  Render(5.7);
+  CheckWaitBars(True, 1);
+  Render(5.8);
+  CheckWaitBars(True, 0);
+  Check(Pixel(5, 22).G > 70, 'Steady green ended before its countdown reached zero');
+  BlinkOn := Snapshot(6.5);
+  BlinkOff := Snapshot(7);
+  Check((BlinkOn = StandardBlinkOn) and (BlinkOff = StandardBlinkOff),
+    'Countdown housing or marks are visible during blinking');
   SaveFrame('09-pedestrian-led-blink-off');
   Check((BlinkOn <> BlinkOff) and (Pixel(5, 22).G < 70), 'Pedestrian blink off failure');
-  Check((Snapshot(6.2) = BlinkOn) and (Snapshot(8.5) <> Initial) and
-    (Snapshot(9) = Initial) and (Snapshot(6.5) = BlinkOff), 'Pedestrian seek or blink timing');
+  Check((Snapshot(6) = BlinkOff) and (Snapshot(6.2) = BlinkOff) and
+    (Snapshot(9.499) = BlinkOff) and (Snapshot(9.5) = Initial) and
+    (Snapshot(6.5) = BlinkOn), 'Pedestrian seek or blink timing');
 
   // 逆順や別インスタンスを挟んだ描画を、同条件の新しいキャッシュと比較する。
   Toggle('シーケンス繰り返し')^.Value := 0;
-  Render(9);
+  Render(9.5);
   CheckWaitBars(False, 0);
   CheckWaitBars(True, 0);
   Toggle('シーケンス繰り返し')^.Value := 1;
   Video.UserData := SecondSession;
-  Check(Snapshot(6.5) = BlinkOff, 'Fresh session mismatch');
+  Check(Snapshot(6) = BlinkOff, 'Fresh session mismatch');
   Track('時間帯')^.Value := 0;
   NightWaitGreen := Snapshot(3.9);
   Render(8.6);
@@ -395,7 +451,35 @@ begin
   Choice('種類')^.Value := 3;
   Track('時間帯')^.Value := 12;
   Track('支柱の長さ')^.Value := 176;
-  Check((Snapshot(6.5) = BlinkOff) and (Snapshot(0) = Initial), 'Per-object cache was mixed');
+  Check((Snapshot(6) = BlinkOff) and (Snapshot(0) = Initial), 'Per-object cache was mixed');
+
+  Track('点滅速度')^.Value := 0.25;
+  Track('点滅回数')^.Value := 2;
+  Check((Snapshot(6) = BlinkOff) and (Snapshot(6.249) = BlinkOff) and
+    (Snapshot(6.25) = BlinkOn) and (Snapshot(6.499) = BlinkOn) and
+    (Snapshot(6.5) = BlinkOff) and (Snapshot(6.749) = BlinkOff) and
+    (Snapshot(6.75) = BlinkOn) and (Snapshot(6.999) = BlinkOn) and
+    (Snapshot(7) = BlinkOff) and (Snapshot(7.249) = BlinkOff) and
+    (Snapshot(7.25) = Initial), 'Blink speed did not produce two visible 0.25-second on and off sets');
+  Track('点滅回数')^.Value := 0;
+  Check(Snapshot(6) = Initial, 'Zero blinks should switch directly from green to red');
+
+  Track('点滅速度')^.Value := 0;
+  Track('点滅回数')^.Value := 3;
+  Check((Snapshot(6) = BlinkOff) and (Snapshot(6.5) = BlinkOn) and
+    (Snapshot(7) = BlinkOff) and (Snapshot(7.5) = BlinkOn) and
+    (Snapshot(8) = BlinkOff) and (Snapshot(8.5) = BlinkOn) and
+    (Snapshot(9) = BlinkOff) and (Snapshot(9.499) = BlinkOff) and (Snapshot(9.5) = Initial),
+    'Saved speed zero did not produce three visible 0.50-second on and off sets');
+  Track('点滅速度')^.Value := 0.5;
+  Track('青点灯時間')^.Value := 0;
+  Check((Snapshot(3) = BlinkOn) and (Snapshot(6) = Initial),
+    'Blink pause was added without preceding green');
+  Track('青点灯時間')^.Value := 3;
+  Choice('初期信号状態')^.Value := 2;
+  Check((Snapshot(0) = BlinkOn) and (Snapshot(9) = BlinkOff) and (Snapshot(9.5) = BlinkOn),
+    'Starting with a blink should only pause after steady green');
+  Choice('初期信号状態')^.Value := 0;
 
   Choice('種類')^.Value := 0;
   Track('支柱の長さ')^.Value := 350;

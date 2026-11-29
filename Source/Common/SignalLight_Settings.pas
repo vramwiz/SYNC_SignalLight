@@ -12,10 +12,9 @@ const
   SIGNAL_MAX_ZOOM = 600;
   SIGNAL_MAX_POLE = 350;
   SIGNAL_MAX_DURATION = 600;
-  SIGNAL_MAX_OFFSET = 3600;
-  SIGNAL_MIN_BLINK = 0.01;
-  SIGNAL_MAX_BLINK = 60;
+  SIGNAL_MAX_OFFSET = 10;
   SIGNAL_WAIT_BARS = 10;
+  SIGNAL_WAIT_HIDDEN = -1;
 
 type
   TSignalKind = (skHorizontal, skVertical, skPedestrian, skPedestrianWait);
@@ -42,8 +41,8 @@ type
 
   TSignalFrame = record
     Lamp: TSignalLamp;
-    WaitBars: Integer;
-    WaitOnTop: Boolean; // 青点滅の消灯中も、現在区間を基準にする。
+    WaitBars: Integer; // SIGNAL_WAIT_HIDDEN のときは目盛り自体を描かない。
+    WaitOnTop: Boolean;
   end;
 
 // 非有限な値を既定値に戻してからホスト項目の範囲に収める。
@@ -105,14 +104,19 @@ var
   Phases: TPhaseOrder;
   StartPhase, Phase: TSignalPhase;
   StartIndex, I: Integer;
-  Position, Cycle, Duration, BlinkPeriod: Double;
+  Position, Cycle, Duration, BlinkPeriod, BlinkPause: Double;
 begin
   StartPhase := Timing.StartPhase;
+  BlinkPause := 0;
   if IsPedestrian(Kind) then
   begin
     Phases := PEDESTRIAN_PHASES;
     if StartPhase = spYellow then
-      StartPhase := spRed;
+      StartPhase := spGreenBlink;
+    // 青点灯に続く最初の点滅を区別できるよう、手前に消灯を挟む。
+    if (Timing.Duration[spGreen] > 0) and (Timing.Duration[spGreenBlink] > 0) and
+      (Timing.RepeatCycle or (StartPhase <> spGreenBlink)) then
+      BlinkPause := Timing.BlinkPeriod * 0.5;
   end
   else
   begin
@@ -123,9 +127,11 @@ begin
 
   // 周期の終了時と全区間が0秒のときは、設定された開始色で静止する。
   Result.Lamp := PHASE_LAMP[StartPhase];
-  Result.WaitBars := 0;
+  Result.WaitBars := SIGNAL_WAIT_HIDDEN;
   Result.WaitOnTop := StartPhase in [spGreen, spGreenBlink];
-  Cycle := 0;
+  if Kind = skPedestrianWait then
+    Result.WaitBars := 0;
+  Cycle := BlinkPause;
   StartIndex := 0;
   for I := Low(Phases) to High(Phases) do
   begin
@@ -158,17 +164,29 @@ begin
       Result.Lamp := PHASE_LAMP[Phase];
       if Phase = spGreenBlink then
       begin
+        Result.WaitBars := SIGNAL_WAIT_HIDDEN;
         BlinkPeriod := Timing.BlinkPeriod;
         if CyclePosition(Position, BlinkPeriod) + TIME_EPSILON >= BlinkPeriod * 0.5 then
           Result.Lamp := slNone;
-      end;
-      if Kind = skPedestrianWait then
+      end
+      else if Kind = skPedestrianWait then
       begin
-        Result.WaitOnTop := Phase in [spGreen, spGreenBlink];
-        Result.WaitBars := EnsureRange(Ceil((1 - Position / Duration) *
-          SIGNAL_WAIT_BARS - TIME_EPSILON), 1, SIGNAL_WAIT_BARS);
+        Result.WaitOnTop := Phase = spGreen;
+        // 全点灯から全消灯までの各段数に、同じ長さの表示時間を割り当てる。
+        Result.WaitBars := Max(0, SIGNAL_WAIT_BARS -
+          Floor(Position / Duration * (SIGNAL_WAIT_BARS + 1) + TIME_EPSILON));
       end;
       Exit;
+    end;
+    if (Phase = spGreen) and (BlinkPause > 0) then
+    begin
+      Duration := Duration + BlinkPause;
+      if Position + TIME_EPSILON < Duration then
+      begin
+        Result.Lamp := slNone;
+        Result.WaitBars := SIGNAL_WAIT_HIDDEN;
+        Exit;
+      end;
     end;
     Position := Max(0.0, Position - Duration);
   end;

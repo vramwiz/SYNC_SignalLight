@@ -104,7 +104,7 @@ begin
   if not TableInitialized then
   begin
     SetupPluginTable(FILTER_FLAG_VIDEO or FILTER_FLAG_INPUT or FILTER_FLAG_USERDATA,
-      '交通信号', 'SYNC', '交通信号 / SYNC_SignalLight v1.0.0', SignalVideo, nil);
+      '交通信号', 'SYNC', '交通信号 / SYNC_SignalLight v1.0.1', SignalVideo, nil);
     RegisterSignalParameters;
     GetPluginTable^.Func_Create := CreateSignal;
     GetPluginTable^.Func_Destroy := DestroySignal;

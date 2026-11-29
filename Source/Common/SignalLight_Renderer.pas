@@ -60,7 +60,7 @@ begin
   FCanvas.Reset(FLayout.HalfWidth, FLayout.HalfHeight, A.Zoom / 100);
   DrawHousing(FCanvas, A, FLayout, FLight);
   FLastLamp := slNone;
-  FLastBars := 0;
+  FLastBars := SIGNAL_WAIT_HIDDEN;
   FLampPatch := Default(TSignalPatch);
   for Column := Low(TSignalWaitColumn) to High(TSignalWaitColumn) do
     FWaitPatches[Column] := Default(TSignalPatch);
@@ -69,7 +69,7 @@ end;
 procedure TSignalRenderer.Render(const A: TSignalAppearance; const Frame: TSignalFrame;
   Tint: Cardinal; out Pixels: PPIXEL_RGBA; out Width, Height: Integer);
 var
-  RebuildHousing, UpdateLamp, UpdateWait, RefreshWaitPatch: Boolean;
+  RebuildHousing, UpdateLamp, ShowWait, UpdateWait, RefreshWaitPatch: Boolean;
   WaitY: Double;
   Column: TSignalWaitColumn;
   P: TPointF;
@@ -77,8 +77,10 @@ begin
   RebuildHousing := not FValid or not A.SameAs(FAppearance);
   UpdateLamp := RebuildHousing or (Frame.Lamp <> FLastLamp) or
     ((Frame.Lamp <> slNone) and (Tint <> FLastTint));
-  RefreshWaitPatch := UpdateLamp or (Frame.WaitOnTop <> FLastWaitOnTop);
-  UpdateWait := (A.Kind = skPedestrianWait) and (RefreshWaitPatch or (Frame.WaitBars <> FLastBars));
+  ShowWait := Frame.WaitBars <> SIGNAL_WAIT_HIDDEN;
+  RefreshWaitPatch := UpdateLamp or (Frame.WaitOnTop <> FLastWaitOnTop) or
+    (FLastBars = SIGNAL_WAIT_HIDDEN);
+  UpdateWait := (ShowWait and RefreshWaitPatch) or (Frame.WaitBars <> FLastBars);
 
   if UpdateLamp or UpdateWait then
   begin
@@ -86,7 +88,7 @@ begin
     FValid := False;
     if RebuildHousing then
       Rebuild(A)
-    else if UpdateWait then
+    else if UpdateWait and (FLastBars <> SIGNAL_WAIT_HIDDEN) then
       // グローと目盛りが重なるため、上に合成した目盛りから先に戻す。
       for Column := Low(TSignalWaitColumn) to High(TSignalWaitColumn) do
         FCanvas.RestorePatch(FWaitPatches[Column]);
@@ -111,7 +113,7 @@ begin
       FLastTint := Tint;
     end;
 
-    if UpdateWait then
+    if UpdateWait and ShowWait then
     begin
       if Frame.WaitOnTop then
         WaitY := FLayout.Lamps[slRed].Y
@@ -123,9 +125,9 @@ begin
           FCanvas.SavePatch(FWaitPatches[Column], WaitColumnArea(FCanvas, WaitY, Column));
         DrawWaitColumn(FCanvas, WaitY, FLight, Column, Frame.WaitOnTop, Frame.WaitBars);
       end;
-      FLastWaitOnTop := Frame.WaitOnTop;
-      FLastBars := Frame.WaitBars;
     end;
+    FLastWaitOnTop := Frame.WaitOnTop;
+    FLastBars := Frame.WaitBars;
     FValid := True;
   end;
 
