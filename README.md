@@ -48,4 +48,4 @@ AviUtl ExEdit2 2.1.16 以降（Windows 64 ビット）で使えます。
 
 ## ライセンス
 
-GPL-3.0-only で配布しています。[ライセンス全文](LICENSE) · [SDK のライセンス表示](THIRD_PARTY_NOTICES.md)
+GPL-3.0-only で配布しています。[ライセンス全文](LICENSE) · [SDK のライセンス表示](COMPONENT_NOTICES.md)

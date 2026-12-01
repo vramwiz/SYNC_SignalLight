@@ -14,4 +14,4 @@ setup\make_release_zip.bat
 setup\make_release_zip.bat -ReleaseDirectory "D:\Release\SYNC_SignalLight" -XxhsumPath "D:\Tools\xxhsum.exe"
 ~~~
 
-ZIP には SYNC_SignalLight フォルダーが入り、本体、README、ライセンス、SDK のライセンス表示を同梱します。カタログはこのフォルダーを Plugin 配下に配置し、アンインストール時には同じ製品専用フォルダーを削除します。
+ZIP には SYNC_SignalLight フォルダーが入り、本体、README、ライセンス、共通基盤の由来を同梱します。カタログはこのフォルダーを Plugin 配下に配置し、アンインストール時には同じ製品専用フォルダーを削除します。
