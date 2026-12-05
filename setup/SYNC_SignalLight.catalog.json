@@ -3,7 +3,7 @@
         "id":  "VRAMWIZ.SYNC_SignalLight",
         "name":  "交通信号",
         "type":  "フィルタプラグイン",
-        "summary":  "車両用・歩行者用の信号機を描画し、点灯を切り替える",
+        "summary":  "車両用・歩行者用・レース用の信号機を描画し、点灯を切り替える",
         "description":  "https://raw.githubusercontent.com/vramwiz/SYNC_SignalLight/refs/heads/main/README.md",
         "author":  "VRAMの魔術師",
         "repoURL":  "https://github.com/vramwiz/SYNC_SignalLight/",
@@ -77,6 +77,16 @@
                                          {
                                              "path":  "{pluginsDir}/SYNC_SignalLight/SYNC_SignalLight.auf2",
                                              "XXH3_128":  "9d83ec152b759d8a9c2a831327c85ed0"
+                                         }
+                                     ]
+                        },
+                        {
+                            "version":  "v1.0.2",
+                            "release_date":  "2026-12-05",
+                            "file":  [
+                                         {
+                                             "path":  "{pluginsDir}/SYNC_SignalLight/SYNC_SignalLight.auf2",
+                                             "XXH3_128":  "f4c0b3f9cd483a160800546fbde4ae68"
                                          }
                                      ]
                         }

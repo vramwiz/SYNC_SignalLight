@@ -16,9 +16,27 @@ const
 type
   TSignalWaitColumn = (swLeft, swRight);
 
+  TRaceLampIndex = 0..(SIGNAL_RACE_MAX_COLUMNS * 4 + 2 * 3 - 1);
+  TRaceLampSet = set of TRaceLampIndex;
+  TRaceLampControl = (rlAmber, rlGreen, rlRed, rlPitRed, rlPitGreen, rlPitBlue);
+
+  TRaceLamp = record
+    Position: TPointF;
+    Control: TRaceLampControl;
+    Column: Integer;
+  end;
+
+  TRacePanel = record
+    Center: TPointF;
+    HalfHeight: Double;
+  end;
+
   TSignalLayout = record
     BodyHW, BodyHH, HalfWidth, HalfHeight, PoleX: Double;
     Lamps: array[slRed..slYellow] of TPointF;
+    RacePanels: array[0..SIGNAL_RACE_MAX_COLUMNS + 1] of TRacePanel;
+    RaceLamps: array[TRaceLampIndex] of TRaceLamp;
+    RacePanelCount, RaceLampCount: Integer;
   end;
 
   TSignalLightLevel = record
@@ -37,6 +55,12 @@ procedure DrawHousing(Canvas: TSignalCanvas; const A: TSignalAppearance;
 procedure DrawLitLamp(Canvas: TSignalCanvas; const A: TSignalAppearance;
   const Layout: TSignalLayout; const Light: TSignalLightLevel;
   Lamp: TSignalLamp; Tint: Cardinal);
+// 灯器の配置順を基準に、手動設定で点灯するレンズを返す。
+function RaceLitLamps(const Layout: TSignalLayout; const State: TRaceSignalState): TRaceLampSet;
+// 消灯した筐体に対し、指定された位置の灯火を描く。
+procedure DrawRaceLights(Canvas: TSignalCanvas; const A: TSignalAppearance;
+  const Layout: TSignalLayout; const Light: TSignalLightLevel;
+  const Lamps: TRaceLampSet; Tint: Cardinal);
 // 灯火とグローの上に目盛りを合成する。CenterYは表示するレンズの論理座標。
 // 同じ範囲を退避・復帰できるよう、目盛りの描画位置と部分キャッシュの範囲をそろえる。
 function WaitColumnArea(Canvas: TSignalCanvas; CenterY: Double;
@@ -51,6 +75,14 @@ uses System.Math, AviUtl2FilterTypes;
 
 const
   LAMP_RADIUS = 32;
+  RACE_COLUMN_PITCH = 64;
+  RACE_ROW_PITCH = 50;
+  RACE_PANEL_HW = 28;
+  RACE_PIT_GAP = 88;
+  RACE_LENS_RADIUS = 21;
+  RACE_LAMP_PATCH_RADIUS = 45;
+  RACE_LAMP_COLORS: array[TRaceLampControl] of TSignalLamp =
+    (slYellow, slRaceGreen, slRed, slRed, slRaceGreen, slRaceBlue);
   PEDESTRIAN_RX = 34;
   PEDESTRIAN_RY = 30;
   LED_PITCH = 5.2;
@@ -84,8 +116,53 @@ const
     (X1: -2; Y1: 3; X2: -7; Y2: 14; Radius: 2.8),
     (X1: -7; Y1: 14; X2: -14; Y2: 21; Radius: 2.6));
 
+function MakeRaceLayout(const A: TSignalAppearance): TSignalLayout;
+var
+  Column: Integer;
+  LastStartX: Double;
+
+  procedure AddPanel(X, Y: Double; Column: Integer; const Rows: array of TRaceLampControl);
+  var
+    Row: Integer;
+  begin
+    Result.RacePanels[Result.RacePanelCount].Center := PointF(X, Y);
+    Result.RacePanels[Result.RacePanelCount].HalfHeight := Length(Rows) * RACE_ROW_PITCH * 0.5 + 1;
+    Inc(Result.RacePanelCount);
+    for Row := Low(Rows) to High(Rows) do
+    begin
+      Result.RaceLamps[Result.RaceLampCount].Position :=
+        PointF(X, Y + (Row - High(Rows) * 0.5) * RACE_ROW_PITCH);
+      Result.RaceLamps[Result.RaceLampCount].Control := Rows[Row];
+      Result.RaceLamps[Result.RaceLampCount].Column := Column;
+      Inc(Result.RaceLampCount);
+    end;
+  end;
+
+begin
+  Result := Default(TSignalLayout);
+  LastStartX := (A.RaceColumns - 1) * RACE_COLUMN_PITCH * 0.5;
+  for Column := 1 to A.RaceColumns do
+    AddPanel((Column - 1) * RACE_COLUMN_PITCH - LastStartX, 0, Column,
+      [rlAmber, rlGreen, rlRed, rlRed]);
+
+  Result.HalfWidth := LastStartX + RACE_LAMP_PATCH_RADIUS;
+  Result.HalfHeight := RACE_ROW_PITCH * 1.5 + RACE_LAMP_PATCH_RADIUS;
+  if A.ShowPitExit then
+  begin
+    // スタート灯の中心を保ち、ピット出口灯の下端をスタート灯にそろえる。
+    AddPanel(LastStartX + RACE_PIT_GAP, RACE_ROW_PITCH * 0.5, 0,
+      [rlPitRed, rlPitRed, rlPitGreen]);
+    AddPanel(LastStartX + RACE_PIT_GAP + RACE_COLUMN_PITCH, RACE_ROW_PITCH * 0.5, 0,
+      [rlPitBlue, rlPitBlue, rlPitBlue]);
+    Result.HalfWidth := Result.HalfWidth + RACE_PIT_GAP + RACE_COLUMN_PITCH;
+  end;
+end;
+
 function MakeLayout(const A: TSignalAppearance): TSignalLayout;
 begin
+  if A.Kind = skRaceStart then
+    Exit(MakeRaceLayout(A));
+
   Result := Default(TSignalLayout);
   case A.Kind of
     skHorizontal:
@@ -189,12 +266,20 @@ end;
 
 procedure GetLensSize(Kind: TSignalKind; out RX, RY: Double);
 begin
-  RX := LAMP_RADIUS;
-  RY := LAMP_RADIUS;
-  if IsPedestrian(Kind) then
-  begin
-    RX := PEDESTRIAN_RX;
-    RY := PEDESTRIAN_RY;
+  case Kind of
+    skPedestrian, skPedestrianWait:
+      begin
+        RX := PEDESTRIAN_RX;
+        RY := PEDESTRIAN_RY;
+      end;
+    skRaceStart:
+      begin
+        RX := RACE_LENS_RADIUS;
+        RY := RACE_LENS_RADIUS;
+      end;
+  else
+    RX := LAMP_RADIUS;
+    RY := LAMP_RADIUS;
   end;
 end;
 
@@ -255,7 +340,8 @@ end;
 
 function LampColor(Lamp: TSignalLamp): TSignalColor;
 const
-  CODES: array[slNone..slYellow] of Cardinal = ($000000, $FF2619, $21F0BD, $FFB522);
+  CODES: array[TSignalLamp] of Cardinal = (
+    $000000, $FF2619, $21F0BD, $FFB522, $59EF36, $3675FF);
 begin
   Result := SignalColor(CODES[Lamp]);
 end;
@@ -404,35 +490,59 @@ begin
   end;
 end;
 
+procedure DrawPanel(Canvas: TSignalCanvas; X, Y, HW, HH: Double;
+  const Body, LightMetal: TSignalColor);
+begin
+  Canvas.RoundBox(X + 3.7, Y + 4.3, HW + 1.5, HH + 0.6, 16,
+    ScaleColor(Body, 0.71), ScaleColor(Body, 0.32));
+  Canvas.RoundBox(X, Y, HW, HH, 15.5, LightMetal, ScaleColor(Body, 0.52));
+  Canvas.RoundBox(X, Y - 0.6, HW - 2.3, HH - 2.5, 13.7,
+    ScaleColor(Body, 0.87), ScaleColor(Body, 0.63));
+  Canvas.RoundBox(X, Y, HW - 5.1, HH - 5.1, 11.4,
+    ScaleColor(Body, 1.07), ScaleColor(Body, 0.81));
+
+  Fastener(Canvas, X - HW + 11, Y - HH + 11, Body);
+  Fastener(Canvas, X + HW - 11, Y - HH + 11, Body);
+  Fastener(Canvas, X - HW + 11, Y + HH - 11, Body);
+  Fastener(Canvas, X + HW - 11, Y + HH - 11, Body);
+end;
+
 procedure DrawHousing(Canvas: TSignalCanvas; const A: TSignalAppearance;
   const Layout: TSignalLayout; const Light: TSignalLightLevel);
 var
-  Body, Hood, LightMetal, DarkMetal: TSignalColor;
-  HW, HH: Double;
+  Body, Hood, LightMetal: TSignalColor;
   Lamp: TSignalLamp;
+  I: Integer;
+  Panel: TRacePanel;
+  RaceLamp: TRaceLamp;
 begin
   Body := SurfaceColor(A.BodyColor, Light);
   Hood := SurfaceColor(A.HoodColor, Light);
   LightMetal := MixColor(Body, SurfaceColor($E2E0D6, Light), 0.36);
-  DarkMetal := ScaleColor(Body, 0.52);
-  HW := Layout.BodyHW;
-  HH := Layout.BodyHH;
+
+  if A.Kind = skRaceStart then
+  begin
+    for I := 0 to Layout.RacePanelCount - 1 do
+    begin
+      Panel := Layout.RacePanels[I];
+      DrawPanel(Canvas, Panel.Center.X, Panel.Center.Y, RACE_PANEL_HW, Panel.HalfHeight,
+        Body, LightMetal);
+    end;
+    for I := 0 to Layout.RaceLampCount - 1 do
+    begin
+      RaceLamp := Layout.RaceLamps[I];
+      DrawBezel(Canvas, A.Kind, RaceLamp.Position, Body, Hood, A.ShowHood);
+      DrawLens(Canvas, A, RaceLamp.Position, Light, RACE_LAMP_COLORS[RaceLamp.Control],
+        False, SignalColor($FFFFFF));
+    end;
+    Exit;
+  end;
+
   if A.PoleLength > 0 then
-    DrawPole(Canvas, Layout.PoleX, HH - 1, A.PoleLength + 1,
+    DrawPole(Canvas, Layout.PoleX, Layout.BodyHH - 1, A.PoleLength + 1,
       SurfaceColor(A.PoleColor, Light));
 
-  Canvas.RoundBox(3.7, 4.3, HW + 1.5, HH + 0.6, 16,
-    ScaleColor(Body, 0.71), ScaleColor(Body, 0.32));
-  Canvas.RoundBox(0, 0, HW, HH, 15.5, LightMetal, DarkMetal);
-  Canvas.RoundBox(0, -0.6, HW - 2.3, HH - 2.5, 13.7,
-    ScaleColor(Body, 0.87), ScaleColor(Body, 0.63));
-  Canvas.RoundBox(0, 0, HW - 5.1, HH - 5.1, 11.4,
-    ScaleColor(Body, 1.07), ScaleColor(Body, 0.81));
-
-  Fastener(Canvas, -HW + 11, -HH + 11, Body);
-  Fastener(Canvas, HW - 11, -HH + 11, Body);
-  Fastener(Canvas, -HW + 11, HH - 11, Body);
-  Fastener(Canvas, HW - 11, HH - 11, Body);
+  DrawPanel(Canvas, 0, 0, Layout.BodyHW, Layout.BodyHH, Body, LightMetal);
   for Lamp := slRed to slYellow do
   begin
     if IsPedestrian(A.Kind) and (Lamp = slYellow) then Continue;
@@ -441,21 +551,19 @@ begin
   end;
 end;
 
-procedure DrawLitLamp(Canvas: TSignalCanvas; const A: TSignalAppearance;
-  const Layout: TSignalLayout; const Light: TSignalLightLevel;
-  Lamp: TSignalLamp; Tint: Cardinal);
+procedure DrawLitLens(Canvas: TSignalCanvas; const A: TSignalAppearance;
+  const P: TPointF; const Light: TSignalLightLevel; Lamp: TSignalLamp; Tint: Cardinal);
 var
-  P: TPointF;
   Glow, Radius, Intensity: Double;
   Correction, Hue: TSignalColor;
 begin
-  P := Layout.Lamps[Lamp];
   Correction := SignalColor(Tint);
   Hue := TintColor(LampColor(Lamp), Correction);
   Intensity := Max(Hue.R, Max(Hue.G, Hue.B));
   Glow := 1 - Light.Day;
   Radius := 39 + 25 * Glow;
   if A.Optics = soLED then Radius := Radius - 4;
+  if A.Kind = skRaceStart then Radius := Radius * (RACE_LENS_RADIUS / LAMP_RADIUS);
   if A.ShowHood then
     Canvas.Halo(P.X, P.Y + 2, Radius, Radius * 0.92, Hue,
       Intensity * (0.20 + 0.63 * Glow))
@@ -463,6 +571,52 @@ begin
     Canvas.Halo(P.X, P.Y, Radius, Radius, Hue,
       Intensity * (0.24 + 0.65 * Glow));
   DrawLens(Canvas, A, P, Light, Lamp, True, Correction);
+end;
+
+procedure DrawLitLamp(Canvas: TSignalCanvas; const A: TSignalAppearance;
+  const Layout: TSignalLayout; const Light: TSignalLightLevel;
+  Lamp: TSignalLamp; Tint: Cardinal);
+begin
+  DrawLitLens(Canvas, A, Layout.Lamps[Lamp], Light, Lamp, Tint);
+end;
+
+function RaceLitLamps(const Layout: TSignalLayout; const State: TRaceSignalState): TRaceLampSet;
+var
+  I: Integer;
+  Lamp: TRaceLamp;
+  Lit: Boolean;
+begin
+  Result := [];
+  for I := 0 to Layout.RaceLampCount - 1 do
+  begin
+    Lamp := Layout.RaceLamps[I];
+    case Lamp.Control of
+      rlAmber: Lit := State.Amber;
+      rlGreen: Lit := State.Green;
+      rlRed: Lit := Lamp.Column <= State.RedColumns;
+      rlPitRed: Lit := State.PitExit = rpeRed;
+      rlPitGreen: Lit := State.PitExit = rpeGreen;
+      rlPitBlue: Lit := State.PitBlue;
+    else
+      Lit := False;
+    end;
+    if Lit then
+      Include(Result, I);
+  end;
+end;
+
+procedure DrawRaceLights(Canvas: TSignalCanvas; const A: TSignalAppearance;
+  const Layout: TSignalLayout; const Light: TSignalLightLevel;
+  const Lamps: TRaceLampSet; Tint: Cardinal);
+var
+  I: TRaceLampIndex;
+  Lamp: TRaceLamp;
+begin
+  for I in Lamps do
+  begin
+    Lamp := Layout.RaceLamps[I];
+    DrawLitLens(Canvas, A, Lamp.Position, Light, RACE_LAMP_COLORS[Lamp.Control], Tint);
+  end;
 end;
 
 end.

@@ -53,6 +53,7 @@ var
   Session: TSignalSession;
   Appearance: TSignalAppearance;
   Timing: TSignalTiming;
+  Race: TRaceSignalState;
   Frame: TSignalFrame;
   Pixels: PPIXEL_RGBA;
   Width, Height: Integer;
@@ -62,8 +63,15 @@ begin
   if (Video = nil) or (Video^.Object_ = nil) or (Video^.UserData = nil) or
     not Assigned(Video^.SetImageData) then Exit;
   try
-    ReadSignalSettings(Appearance, Timing, Tint);
-    Frame := EvaluateSignal(Appearance.Kind, Timing, Video^.Object_^.Time);
+    ReadSignalSettings(Appearance, Timing, Race, Tint);
+    if Appearance.Kind = skRaceStart then
+    begin
+      Frame := Default(TSignalFrame);
+      Frame.WaitBars := SIGNAL_WAIT_HIDDEN;
+      Frame.Race := Race;
+    end
+    else
+      Frame := EvaluateSignal(Appearance.Kind, Timing, Video^.Object_^.Time);
     Session := TSignalSession(Video^.UserData);
     Session.Lock.Acquire;
     try

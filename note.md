@@ -41,3 +41,5 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Tests\run_tests.ps1
 - 配布 ZIP 内の AUF2 の SHA-256 は 1C566110531C27BB116D5DAAEE6A74786840E7A228C96D0C55AE1963B784F20C。カタログの XXH3-128 は 79aec228f8f62858c6334d12c52f876d。
 
 2026-11-29 の v1.0.1 では、青点滅の速度と回数、歩行者信号2の目盛り、初期信号状態と時間オフセットを更新した。Win64 Debug / Release のビルドと AUF2 検査に合格し、両構成で警告0・エラー0。検査資料は Win64\Verification\v1.0.1。配布 ZIP 内の AUF2 の SHA-256 は 29C8A65B80BE8B6DB52097FFA7EE197AD5B52ABF450767DFD9A4A5E4CFA8E42D、カタログの XXH3-128 は 9d83ec152b759d8a9c2a831327c85ed0。
+
+2026-12-05 の v1.0.2 では、手動点灯のレース用信号を追加した。1つのオブジェクトにスタート灯を横1～5列と、必要に応じてピット出口灯を描画する。Win64 Debug / Release の再ビルドは警告0・エラー0で、ZIPから展開したAUF2の検査にも合格した。両構成のPNG 16枚は一致し、既存の9枚はv1.0.1とも一致した。検査資料は Win64\Verification\v1.0.2。配布ZIP内のAUF2のSHA-256は 04D17E849F721B749430E833B528C82352C7F911D9EEFC55A95D9BDCCE8B3EED、カタログのXXH3-128は f4c0b3f9cd483a160800546fbde4ae68。

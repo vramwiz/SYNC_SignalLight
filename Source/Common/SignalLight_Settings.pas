@@ -15,12 +15,20 @@ const
   SIGNAL_MAX_OFFSET = 10;
   SIGNAL_WAIT_BARS = 10;
   SIGNAL_WAIT_HIDDEN = -1;
+  SIGNAL_RACE_MAX_COLUMNS = 5;
 
 type
-  TSignalKind = (skHorizontal, skVertical, skPedestrian, skPedestrianWait);
+  TSignalKind = (skHorizontal, skVertical, skPedestrian, skPedestrianWait, skRaceStart);
   TSignalOptics = (soBulb, soLED);
   TSignalPhase = (spRed, spGreen, spYellow, spGreenBlink);
-  TSignalLamp = (slNone, slRed, slGreen, slYellow);
+  TSignalLamp = (slNone, slRed, slGreen, slYellow, slRaceGreen, slRaceBlue);
+  TRacePitExit = (rpeOff, rpeRed, rpeGreen);
+
+  TRaceSignalState = record
+    RedColumns: Integer;
+    Amber, Green, PitBlue: Boolean;
+    PitExit: TRacePitExit;
+  end;
 
   TSignalAppearance = record
     Kind: TSignalKind;
@@ -28,6 +36,8 @@ type
     Zoom, Hour, PoleLength: Double; // %, 24時間表記, 100%時の画素
     BodyColor, PoleColor, HoodColor: Cardinal; // $RRGGBB
     ShowHood: Boolean;
+    RaceColumns: Integer;
+    ShowPitExit: Boolean;
     // 筐体とレンズのキャッシュを再利用できる設定かどうかを比較する。
     function SameAs(const Other: TSignalAppearance): Boolean;
   end;
@@ -43,6 +53,7 @@ type
     Lamp: TSignalLamp;
     WaitBars: Integer; // SIGNAL_WAIT_HIDDEN のときは目盛り自体を描かない。
     WaitOnTop: Boolean;
+    Race: TRaceSignalState;
   end;
 
 // 非有限な値を既定値に戻してからホスト項目の範囲に収める。
@@ -74,7 +85,8 @@ begin
   Result := (Kind = Other.Kind) and (Optics = Other.Optics) and
     (Zoom = Other.Zoom) and (Hour = Other.Hour) and (PoleLength = Other.PoleLength) and
     (BodyColor = Other.BodyColor) and (PoleColor = Other.PoleColor) and
-    (HoodColor = Other.HoodColor) and (ShowHood = Other.ShowHood);
+    (HoodColor = Other.HoodColor) and (ShowHood = Other.ShowHood) and
+    (RaceColumns = Other.RaceColumns) and (ShowPitExit = Other.ShowPitExit);
 end;
 
 function BoundedValue(Value, LowValue, HighValue, DefaultValue: Double): Double;
@@ -106,6 +118,7 @@ var
   StartIndex, I: Integer;
   Position, Cycle, Duration, BlinkPeriod, BlinkPause: Double;
 begin
+  Result := Default(TSignalFrame);
   StartPhase := Timing.StartPhase;
   BlinkPause := 0;
   if IsPedestrian(Kind) then

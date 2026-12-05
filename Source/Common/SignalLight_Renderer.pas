@@ -20,11 +20,16 @@ type
     FLampPatch: TSignalPatch;
     FWaitPatches: array[TSignalWaitColumn] of TSignalPatch;
     FLastLamp: TSignalLamp;
+    FLastRaceLamps: TRaceLampSet;
     FLastBars: Integer;
     FLastWaitOnTop: Boolean;
     FLastTint: Cardinal;
     FValid: Boolean;
     procedure Rebuild(const A: TSignalAppearance);
+    procedure RenderRoad(const A: TSignalAppearance; const Frame: TSignalFrame;
+      Tint: Cardinal; RebuildHousing: Boolean);
+    procedure RenderRace(const A: TSignalAppearance; const State: TRaceSignalState;
+      Tint: Cardinal; RebuildHousing: Boolean);
   public
     constructor Create;
     destructor Destroy; override;
@@ -60,21 +65,21 @@ begin
   FCanvas.Reset(FLayout.HalfWidth, FLayout.HalfHeight, A.Zoom / 100);
   DrawHousing(FCanvas, A, FLayout, FLight);
   FLastLamp := slNone;
+  FLastRaceLamps := [];
   FLastBars := SIGNAL_WAIT_HIDDEN;
   FLampPatch := Default(TSignalPatch);
   for Column := Low(TSignalWaitColumn) to High(TSignalWaitColumn) do
     FWaitPatches[Column] := Default(TSignalPatch);
 end;
 
-procedure TSignalRenderer.Render(const A: TSignalAppearance; const Frame: TSignalFrame;
-  Tint: Cardinal; out Pixels: PPIXEL_RGBA; out Width, Height: Integer);
+procedure TSignalRenderer.RenderRoad(const A: TSignalAppearance; const Frame: TSignalFrame;
+  Tint: Cardinal; RebuildHousing: Boolean);
 var
-  RebuildHousing, UpdateLamp, ShowWait, UpdateWait, RefreshWaitPatch: Boolean;
+  UpdateLamp, ShowWait, UpdateWait, RefreshWaitPatch: Boolean;
   WaitY: Double;
   Column: TSignalWaitColumn;
   P: TPointF;
 begin
-  RebuildHousing := not FValid or not A.SameAs(FAppearance);
   UpdateLamp := RebuildHousing or (Frame.Lamp <> FLastLamp) or
     ((Frame.Lamp <> slNone) and (Tint <> FLastTint));
   ShowWait := Frame.WaitBars <> SIGNAL_WAIT_HIDDEN;
@@ -130,6 +135,48 @@ begin
     FLastBars := Frame.WaitBars;
     FValid := True;
   end;
+end;
+
+procedure TSignalRenderer.RenderRace(const A: TSignalAppearance; const State: TRaceSignalState;
+  Tint: Cardinal; RebuildHousing: Boolean);
+var
+  Lit: TRaceLampSet;
+begin
+  if RebuildHousing then
+  begin
+    FValid := False;
+    Rebuild(A);
+  end;
+
+  Lit := RaceLitLamps(FLayout, State);
+  if (Lit <> FLastRaceLamps) or ((Lit <> []) and (Tint <> FLastTint)) then
+  begin
+    FValid := False;
+    // 複数のグローが重なるため、全灯火を同じ消灯画像の上に描き直す。
+    if FLastRaceLamps <> [] then
+      FCanvas.RestorePatch(FLampPatch);
+    if Lit <> [] then
+    begin
+      if Length(FLampPatch.Pixels) = 0 then
+        FCanvas.SavePatch(FLampPatch, Rect(0, 0, FCanvas.Width, FCanvas.Height));
+      DrawRaceLights(FCanvas, A, FLayout, FLight, Lit, Tint);
+    end;
+    FLastRaceLamps := Lit;
+    FLastTint := Tint;
+  end;
+  FValid := True;
+end;
+
+procedure TSignalRenderer.Render(const A: TSignalAppearance; const Frame: TSignalFrame;
+  Tint: Cardinal; out Pixels: PPIXEL_RGBA; out Width, Height: Integer);
+var
+  RebuildHousing: Boolean;
+begin
+  RebuildHousing := not FValid or not A.SameAs(FAppearance);
+  if A.Kind = skRaceStart then
+    RenderRace(A, Frame.Race, Tint, RebuildHousing)
+  else
+    RenderRoad(A, Frame, Tint, RebuildHousing);
 
   Width := FCanvas.Width;
   Height := FCanvas.Height;

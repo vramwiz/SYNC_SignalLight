@@ -3,7 +3,7 @@
 // Copyright (c) 2026 VRAMの魔術師
 // SPDX-License-Identifier: GPL-3.0-only
 
-// 本番AUF2を読み込み、登録項目、時刻評価、画素の決定性を検査する。
+// 本番AUF2を読み込み、登録項目、点灯状態、画素の決定性を検査する。
 
 {$APPTYPE CONSOLE}
 {$POINTERMATH ON}
@@ -19,6 +19,7 @@ type
   TGetTable = function: PFILTER_PLUGIN_TABLE; cdecl;
   TItemHeader = record ItemType, Name: PWideChar end;
   PItemHeader = ^TItemHeader;
+  PHideRule = ^TFILTER_ITEM_HIDE_RULE;
   PSelectItem = ^TFILTER_ITEM_SELECT_ITEM;
   PItems = ^TItems;
   TItems = array[0..99] of Pointer;
@@ -177,8 +178,8 @@ end;
 
 procedure CheckRegistration;
 const
-  KINDS: array[0..3] of string = (
-    '車両用横型', '車両用縦型', '歩行者信号1', '歩行者信号2');
+  KINDS: array[0..4] of string = (
+    '車両用横型', '車両用縦型', '歩行者信号1', '歩行者信号2', 'レース用');
   START_PHASES: array[0..2] of string = ('赤', '青', '黄色');
   DURATIONS: array[0..2] of string = (
     '赤点灯時間', '青点灯時間', '黄点灯時間');
@@ -187,6 +188,7 @@ var
   GroupIndex, I: Integer;
   Item: PItemHeader;
   Option: PSelectItem;
+  HideRule: PHideRule;
 begin
   Check(Plugin <> nil, 'Missing filter table');
   Check(Plugin^.Flag = FILTER_FLAG_VIDEO or FILTER_FLAG_INPUT or FILTER_FLAG_USERDATA,
@@ -197,7 +199,7 @@ begin
     Assigned(Plugin^.Func_Proc_Video) and not Assigned(Plugin^.Func_Proc_Audio),
     'Incorrect callbacks');
   GroupIndex := -1;
-  for I := 0 to 21 do
+  for I := 0 to 29 do
   begin
     Item := PItems(Plugin^.Items)^[I];
     Check(Item <> nil, 'Premature end of parameter table');
@@ -208,9 +210,18 @@ begin
       5..9: Check(GroupIndex = 4, 'Appearance group mismatch');
       11..12: Check(GroupIndex = 10, 'Accessories group mismatch');
       14..21: Check(GroupIndex = 13, 'Sequence group mismatch');
+      23..29: Check(GroupIndex = 22, 'Race group mismatch');
     end;
   end;
-  Check(PItems(Plugin^.Items)^[22] = nil, 'Parameter table not terminated');
+  for I := 30 to 48 do
+  begin
+    HideRule := PItems(Plugin^.Items)^[I];
+    Check(HideRule <> nil, 'Missing setting visibility rule');
+    Check((string(HideRule^.ItemType) = 'hiderule') and
+      (string(HideRule^.ConditionName) = '種類') and (HideRule^.ConditionValue = 4) and
+      (HideRule^.ConditionOperator = Ord(I <= 37)), 'Incorrect setting visibility rule');
+  end;
+  Check(PItems(Plugin^.Items)^[49] = nil, 'Parameter table not terminated');
   Check(Choice('種類')^.Value = 0, 'Incorrect default signal');
   Option := PSelectItem(Choice('種類')^.List);
   for I := Low(KINDS) to High(KINDS) do
@@ -246,6 +257,13 @@ begin
   Check((Toggle('遮光フード')^.Value = 1) and (Toggle('支柱')^.Value = 1) and
     (Toggle('シーケンス繰り返し')^.Value = 1),
     'Incorrect checkbox defaults');
+  with Track('スタート灯の列数')^ do
+    Check((Value = 5) and (S = 1) and (E = 5) and (Step = 1), 'Incorrect start lights column track');
+  with Track('赤の点灯列数')^ do
+    Check((Value = 0) and (S = 0) and (E = 5) and (Step = 1), 'Incorrect red count track');
+  with Track('ピット出口の状態')^ do
+    Check((Value = 0) and (S = 0) and (E = 2) and (Step = 1), 'Incorrect pit exit track');
+  Check(Toggle('ピット出口灯を表示')^.Value = 0, 'Pit exit lights should be optional');
 end;
 
 procedure CheckSequenceAndDrawing;
@@ -498,6 +516,134 @@ begin
   Check(Image.Width = OriginalWidth, 'Invalid zoom was not sanitized');
 end;
 
+procedure CheckRaceDrawing;
+const
+  START_COLUMNS: array[1..5] of Integer = (-128, -64, 0, 64, 128);
+var
+  Count, Column, FiveColumnWidth: Integer;
+  Off, AllRed, PitRed, LitNight: string;
+  P: TPIXEL_RGBA;
+
+  function IsRed(X, Y: Integer): Boolean;
+  var
+    Lamp: TPIXEL_RGBA;
+  begin
+    Lamp := Pixel(X, Y);
+    Result := (Lamp.A = 255) and (Lamp.R > 175) and (Lamp.R > Lamp.G + 75);
+  end;
+
+begin
+  Choice('種類')^.Value := 4;
+  Choice('点灯方式')^.Value := 1;
+  Track('時間帯')^.Value := 12;
+  Track('専用拡大率 (%)')^.Value := 100;
+  Off := Snapshot(0);
+  FiveColumnWidth := Image.Width;
+  Check((Pixel(-94, 0).A = 0) and (Pixel(0, 110).A = 0),
+    'Race panels need transparent gaps and background');
+  SaveFrame('10-race-start-off');
+
+  for Count := 0 to 5 do
+  begin
+    Track('赤の点灯列数')^.Value := Count;
+    Render(500 - Count);
+    Check(Image.Width = FiveColumnWidth, 'Changing the start state changed the image width');
+    for Column := Low(START_COLUMNS) to High(START_COLUMNS) do
+      Check((IsRed(START_COLUMNS[Column], 25) = (Column <= Count)) and
+        (IsRed(START_COLUMNS[Column], 75) = (Column <= Count)) and
+        not IsRed(START_COLUMNS[Column], -75) and not IsRed(START_COLUMNS[Column], -25),
+        Format('Unexpected start lights: %d red columns, column %d', [Count, Column]));
+    if Count = 3 then
+      SaveFrame('11-race-start-three-red');
+  end;
+  SaveFrame('12-race-start-all-red');
+  AllRed := Snapshot(0.125);
+  Track('赤の点灯列数')^.Value := 0;
+  Check(Snapshot(0.125) = Off, 'Race start must clear every red light at the same time');
+  Track('赤の点灯列数')^.Value := 5;
+  Track('時間オフセット')^.Value := 9;
+  Choice('初期信号状態')^.Value := 2;
+  Check((Snapshot(720) = AllRed) and (Snapshot(0) = AllRed),
+    'Road sequence or elapsed time affected the race lights');
+  Track('赤の点灯列数')^.Value := NaN;
+  Check(Snapshot(0) = Off, 'Invalid number of red columns should turn red off');
+
+  Track('赤の点灯列数')^.Value := 5;
+  Track('橙点灯')^.Value := 1;
+  Render(0);
+  P := Pixel(128, -75);
+  Check((P.R > 180) and (P.G > 120) and (P.G > P.B + 50) and IsRed(128, 75),
+    'Amber must be available independently of the red countdown');
+  SaveFrame('13-race-start-amber-red');
+  Track('橙点灯')^.Value := 0;
+  Check(Snapshot(0) = AllRed, 'Amber left a glow after turning off');
+
+  Track('赤の点灯列数')^.Value := 0;
+  Track('緑点灯')^.Value := 1;
+  Toggle('ピット出口灯を表示')^.Value := 1;
+  Track('ピット出口の状態')^.Value := 1;
+  PitRed := Snapshot(0);
+  P := Pixel(-128, -25);
+  Check((P.G > 175) and (P.G > P.R + 70) and not IsRed(-128, 75),
+    'Formation green must illuminate the second row');
+  Check((Image.Width > FiveColumnWidth) and IsRed(216, -25) and IsRed(216, 25) and
+    not IsRed(216, 75), 'Pit red pair is missing or out of position');
+  SaveFrame('14-race-start-green-pit-red');
+
+  Track('ピット出口の状態')^.Value := 2;
+  Track('ピット出口の青点灯')^.Value := 1;
+  Render(0);
+  P := Pixel(216, 75);
+  Check((P.G > 175) and (P.G > P.R + 70) and not IsRed(216, 25),
+    'Pit green must replace the pit red pair');
+  for Count := -1 to 1 do
+  begin
+    P := Pixel(280, 25 + Count * 50);
+    Check((P.B > 175) and (P.B > P.R + 70), 'Pit blue stack is incomplete');
+  end;
+  SaveFrame('15-race-start-green-pit-blue');
+  Track('ピット出口の状態')^.Value := 1;
+  Track('ピット出口の青点灯')^.Value := 0;
+  Check(Snapshot(0) = PitRed, 'Pit lights left a glow after reverting the state');
+
+  Toggle('ピット出口灯を表示')^.Value := 0;
+  Track('緑点灯')^.Value := 0;
+  Track('スタート灯の列数')^.Value := 3;
+  Track('赤の点灯列数')^.Value := 5;
+  Render(0);
+  Check((Image.Width < FiveColumnWidth) and IsRed(-64, 75) and IsRed(0, 75) and
+    IsRed(64, 75), 'Three-column layout must fit three red pairs around the origin');
+  Track('赤の点灯列数')^.Value := 1.49;
+  Render(2);
+  Check(IsRed(-64, 75) and not IsRed(0, 75), 'Red count should round to the nearest column');
+  Track('赤の点灯列数')^.Value := 1.5;
+  Render(1);
+  Check(IsRed(0, 75) and not IsRed(64, 75), 'Red count should round up at a half column');
+
+  Track('スタート灯の列数')^.Value := 0;
+  Render(0);
+  Check(IsRed(0, 75) and (Image.Width < 100), 'Race layout must have at least one column');
+  Track('スタート灯の列数')^.Value := NaN;
+  Track('赤の点灯列数')^.Value := 5;
+  Track('時間帯')^.Value := 0;
+  LitNight := Snapshot(0);
+  Track('赤の点灯列数')^.Value := 1;
+  Render(9);
+  Track('赤の点灯列数')^.Value := 0;
+  Render(3);
+  Track('赤の点灯列数')^.Value := 5;
+  Check(Snapshot(0) = LitNight, 'Night glow changed after seeking back to an earlier light state');
+  Video.UserData := SecondSession;
+  Check(Snapshot(0) = LitNight, 'Race state depends on another instance or its old housing');
+  Video.UserData := FirstSession;
+  SaveFrame('16-race-start-red-night');
+
+  Toggle('ピット出口灯を表示')^.Value := 1;
+  Track('専用拡大率 (%)')^.Value := 600;
+  Render(0);
+  Check((Image.Width = 3900) and (Image.Height = 1440), 'Race lights maximum zoom size is incorrect');
+end;
+
 procedure Run;
 var
   Module: HMODULE;
@@ -538,6 +684,7 @@ begin
         Param.RZ := 12;
         Param.Alpha := 0.63;
         CheckSequenceAndDrawing;
+        CheckRaceDrawing;
       finally
         Plugin^.Func_Destroy(2, SecondSession);
         Plugin^.Func_Destroy(1, FirstSession);
@@ -548,7 +695,7 @@ begin
   finally
     FreeLibrary(Module);
   end;
-  Writeln('PASS: AUF2 registration, rendering, sequencing, zoom and per-instance caches');
+  Writeln('PASS: AUF2 registration, road sequencing, race states, zoom and per-instance caches');
 end;
 
 begin

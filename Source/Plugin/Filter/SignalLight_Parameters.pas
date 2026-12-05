@@ -11,10 +11,10 @@ uses SignalLight_Settings;
 
 // 設定項目の実体はDLLが保持する。テーブル初期化後に一度呼ぶ。
 procedure RegisterSignalParameters;
-// ホストが保持する項目から、検証済みの描画設定・時間設定と$RRGGBBの色補正を返す。
+// 描画設定、選択した種類の点灯設定、$RRGGBBの色補正を返す。
 // 項目の現在値は変更しない。
 procedure ReadSignalSettings(out Appearance: TSignalAppearance;
-  out Timing: TSignalTiming; out LampTint: Cardinal);
+  out Timing: TSignalTiming; out Race: TRaceSignalState; out LampTint: Cardinal);
 
 implementation
 
@@ -25,6 +25,9 @@ type
 
 const
   DEFAULT_START_PHASE = spGreen;
+  // SDKのFILTER_ITEM_HIDE_RULE::OPERATORと同じ値。
+  HIDE_EQUAL = 0;
+  HIDE_NOT_EQUAL = 1;
   MIN_BLINK_SPEED = 0.01;
   MAX_BLINK_SPEED = 50;
   DEFAULT_BLINK_SPEED = 0.50;
@@ -34,11 +37,12 @@ const
   DURATION_NAMES: array[TSteadyPhase] of PWideChar = ('赤点灯時間', '青点灯時間', '黄点灯時間');
 
   // 既存の選択肢との対応を保つため、表示名を変えるときも並びと値を維持する。
-  KINDS: array[0..4] of TFILTER_ITEM_SELECT_ITEM = (
+  KINDS: array[0..5] of TFILTER_ITEM_SELECT_ITEM = (
     (Name: '車両用横型'; Value: Ord(skHorizontal)),
     (Name: '車両用縦型'; Value: Ord(skVertical)),
     (Name: '歩行者信号1'; Value: Ord(skPedestrian)),
     (Name: '歩行者信号2'; Value: Ord(skPedestrianWait)),
+    (Name: 'レース用'; Value: Ord(skRaceStart)),
     (Name: nil; Value: 0));
   OPTICS: array[0..2] of TFILTER_ITEM_SELECT_ITEM = (
     (Name: '電球式'; Value: Ord(soBulb)),
@@ -56,11 +60,28 @@ var
   Durations: array[TSteadyPhase] of TFILTER_ITEM_TRACK;
   BodyColor, PoleColor, HoodColor, LampTintItem: TFILTER_ITEM_COLOR;
   ShowHood, ShowPole, RepeatCycle: TFILTER_ITEM_CHECK;
-  AppearanceGroup, AccessoriesGroup, SequenceGroup: TFILTER_ITEM_GROUP;
+  AppearanceGroup, AccessoriesGroup, SequenceGroup, RaceGroup: TFILTER_ITEM_GROUP;
+  RaceColumns, RaceRed, RaceAmber, RaceGreen, RacePitSignal, RacePitBlue: TFILTER_ITEM_TRACK;
+  ShowRacePit: TFILTER_ITEM_CHECK;
+  HideRules: array[0..18] of TFILTER_ITEM_HIDE_RULE;
 
 procedure RegisterSignalParameters;
 var
   Phase: TSteadyPhase;
+  RuleIndex: Integer;
+
+  procedure HideForKind(ConditionOperator: Integer; const Items: array of PWideChar);
+  var
+    ItemName: PWideChar;
+  begin
+    for ItemName in Items do
+    begin
+      AddHideRule(HideRules[RuleIndex], ItemName, SignalKind.Name,
+        ConditionOperator, Ord(skRaceStart));
+      Inc(RuleIndex);
+    end;
+  end;
+
 begin
   AddSelect(SignalKind, '種類', Ord(skHorizontal), @KINDS[0]);
   AddSelect(OpticsKind, '点灯方式', Ord(soBulb), @OPTICS[0]);
@@ -86,6 +107,23 @@ begin
   AddTrack(BlinkSpeed, '点滅速度', DEFAULT_BLINK_SPEED, 0, MAX_BLINK_SPEED, 0.01);
   AddTrack(BlinkCount, '点滅回数', DEFAULT_BLINK_COUNT, 0, MAX_BLINK_COUNT, 1);
   AddCheck(RepeatCycle, 'シーケンス繰り返し', 1);
+
+  AddGroup(RaceGroup, 'レース用設定', 1);
+  AddTrack(RaceColumns, 'スタート灯の列数', SIGNAL_RACE_MAX_COLUMNS, 1, SIGNAL_RACE_MAX_COLUMNS, 1);
+  AddTrack(RaceRed, '赤の点灯列数', 0, 0, SIGNAL_RACE_MAX_COLUMNS, 1);
+  AddTrack(RaceAmber, '橙点灯', 0, 0, 1, 1);
+  AddTrack(RaceGreen, '緑点灯', 0, 0, 1, 1);
+  AddCheck(ShowRacePit, 'ピット出口灯を表示', 0);
+  AddTrack(RacePitSignal, 'ピット出口の状態', 0, Ord(Low(TRacePitExit)), Ord(High(TRacePitExit)), 1);
+  AddTrack(RacePitBlue, 'ピット出口の青点灯', 0, 0, 1, 1);
+
+  RuleIndex := 0;
+  HideForKind(HIDE_NOT_EQUAL, [RaceGroup.Name, RaceColumns.Name, RaceRed.Name,
+    RaceAmber.Name, RaceGreen.Name, ShowRacePit.Name, RacePitSignal.Name, RacePitBlue.Name]);
+  HideForKind(HIDE_EQUAL, [PoleLength.Name, ShowPole.Name, SequenceGroup.Name,
+    StartPhase.Name, Offset.Name, BlinkSpeed.Name, BlinkCount.Name, RepeatCycle.Name]);
+  for Phase := Low(TSteadyPhase) to High(TSteadyPhase) do
+    HideForKind(HIDE_EQUAL, [Durations[Phase].Name]);
 end;
 
 function ColorCode(const Item: TFILTER_ITEM_COLOR): Cardinal;
@@ -98,14 +136,21 @@ begin
   Result := BoundedValue(Item.Value, Item.S, Item.E, DefaultValue);
 end;
 
+function ReadIntegerTrack(const Item: TFILTER_ITEM_TRACK; DefaultValue: Integer): Integer;
+begin
+  Result := Trunc(ReadTrack(Item, DefaultValue) + 0.5);
+end;
+
 procedure ReadSignalSettings(out Appearance: TSignalAppearance;
-  out Timing: TSignalTiming; out LampTint: Cardinal);
+  out Timing: TSignalTiming; out Race: TRaceSignalState; out LampTint: Cardinal);
 var
   Phase: TSteadyPhase;
   Speed: Double;
   Count: Integer;
 begin
-  Appearance.Kind := skHorizontal;
+  Appearance := Default(TSignalAppearance);
+  Timing := Default(TSignalTiming);
+  Race := Default(TRaceSignalState);
   if (SignalKind.Value >= Ord(Low(TSignalKind))) and
     (SignalKind.Value <= Ord(High(TSignalKind))) then
     Appearance.Kind := TSignalKind(SignalKind.Value);
@@ -116,15 +161,29 @@ begin
   Appearance.Hour := BoundedValue(Hour.Value, 0, 24, 12);
   if Appearance.Hour = 24 then
     Appearance.Hour := 0;
-  Appearance.PoleLength := 0;
-  if ShowPole.Value <> 0 then
-    Appearance.PoleLength := BoundedValue(PoleLength.Value, 0, SIGNAL_MAX_POLE, 176);
   Appearance.BodyColor := ColorCode(BodyColor);
   Appearance.PoleColor := ColorCode(PoleColor);
   Appearance.HoodColor := ColorCode(HoodColor);
   Appearance.ShowHood := ShowHood.Value <> 0;
   LampTint := ColorCode(LampTintItem);
 
+  if Appearance.Kind = skRaceStart then
+  begin
+    Appearance.RaceColumns := ReadIntegerTrack(RaceColumns, SIGNAL_RACE_MAX_COLUMNS);
+    Appearance.ShowPitExit := ShowRacePit.Value <> 0;
+    Race.RedColumns := ReadIntegerTrack(RaceRed, 0);
+    Race.Amber := ReadIntegerTrack(RaceAmber, 0) <> 0;
+    Race.Green := ReadIntegerTrack(RaceGreen, 0) <> 0;
+    if Appearance.ShowPitExit then
+    begin
+      Race.PitExit := TRacePitExit(ReadIntegerTrack(RacePitSignal, Ord(rpeOff)));
+      Race.PitBlue := ReadIntegerTrack(RacePitBlue, 0) <> 0;
+    end;
+    Exit;
+  end;
+
+  if ShowPole.Value <> 0 then
+    Appearance.PoleLength := BoundedValue(PoleLength.Value, 0, SIGNAL_MAX_POLE, 176);
   Timing.StartPhase := DEFAULT_START_PHASE;
   if (StartPhase.Value >= Ord(Low(TSignalPhase))) and
     (StartPhase.Value <= Ord(High(TSignalPhase))) then
@@ -138,7 +197,7 @@ begin
   // 旧版の自動指定で保存された 0 も、標準の点灯・消灯時間として扱う。
   if Speed = 0 then
     Speed := DEFAULT_BLINK_SPEED;
-  Count := Trunc(ReadTrack(BlinkCount, DEFAULT_BLINK_COUNT) + 0.5);
+  Count := ReadIntegerTrack(BlinkCount, DEFAULT_BLINK_COUNT);
   Timing.BlinkPeriod := 2 * BoundedValue(Speed, MIN_BLINK_SPEED, MAX_BLINK_SPEED, DEFAULT_BLINK_SPEED);
   Timing.Duration[spGreenBlink] := Count * Timing.BlinkPeriod;
 end;
